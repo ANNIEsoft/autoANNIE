@@ -40,7 +40,7 @@ initial_submission_only = False                   # run PreProcess, BeamFetcher,
 clear_scratch = False                             # will prompt the user with the option to delete run folders (Processed + BeamCluster) in your scratch output (useful if re-processing runs)
 
 monitor_mem_disk = True                           # monitor memory + disk of your grid jobs (lib/monitor_jobs.py): table of HELD / >=90% jobs every check,
-monitor_interval = 5                              # minutes between monitor checks
+monitor_interval = 10                             # minutes between monitor checks
 '''@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@'''
 
 #
@@ -166,6 +166,19 @@ if which_mode == '1':      # Event building mode
             runs_to_run.append(runs_to_run_user[i])
             DLS.append(str(dls_vals[i]))
 
+    # skip runs complete in persistent, with summary already written
+    keep_runs = []; keep_DLS = []
+    for r, d in zip(runs_to_run, DLS):
+        raw_parts = {f.rsplit('p', 1)[-1] for f in os.listdir(raw_path + r + '/') if f.startswith('RAWDataR' + r)}
+        dest = data_path + 'R' + r + '/'
+        persist_parts = {f.rsplit('p', 1)[-1] for f in os.listdir(dest) if f.startswith('ProcessedData') and not f.endswith('.data')} if os.path.isdir(dest) else set()
+        if raw_parts and persist_parts == raw_parts and os.path.exists(dest + 'R' + r + '_summary.txt'):
+            print('Run ' + r + ' already complete in persistent, skipping')            
+        else:
+            keep_runs.append(r); keep_DLS.append(d)
+    runs_to_run = keep_runs; DLS = keep_DLS
+    if not runs_to_run:
+        print('\nAll runs already transferred, nothing to do\n'); exit()
 
     # will clear scratch output run directories if specified by the user
     if clear_scratch:
@@ -204,7 +217,9 @@ if which_mode == '1':      # Event building mode
         time.sleep(1)
     print('\n\nProceeding with event building...')
     time.sleep(3)
-    
+   
+    _, _, no_jobs = hs.my_jobs(runs_to_run, user)     # no_jobs[i] True = run has no idle/running jobs
+ 
     # Part 1 - Initial job submission
     
     length_of_runs = []
@@ -256,11 +271,11 @@ if which_mode == '1':      # Event building mode
     
         # omit the runs that have some part files in /scratch
         exists_and_contains = os.path.exists(output_path + runs_to_run[i] + "/") and any(file.startswith('Processed') and not file.endswith(".data") for file in os.listdir(output_path + runs_to_run[i] + "/"))
-        if exists_and_contains == False:
+        if exists_and_contains == False and no_jobs[i]:
             os.system('python3 lib/automated_submission.py ' + user + ' ' + runs_to_run[i] + ' n ' + str(small_step) + ' ' + DLS[i] + ' ' + TA_tar_name + ' ' + TA_folder + ' ' + scratch_path + ' ' + output_path + ' ' + raw_path + ' ' + trig_path + ' ' + beamfetcher_path + ' ' + node_loc + ' ' + run_type)   # no re-run
             time.sleep(3)
         else:
-            print('\n' + runs_to_run[i] + ' processed files present in /scratch, not submitting this run in first batch...\n')
+            print('\n' + runs_to_run[i] + ' has files in /scratch or jobs in the queue, not submitting this run in first batch...\n')
     
     print('\nAll initial jobs submitted\n')
     time.sleep(1)
@@ -294,7 +309,11 @@ if which_mode == '1':      # Event building mode
     
         check_count = 0
         for i in range(len(check)):
-    
+   
+            if resubs[i] == -1:      # already transferred, skip
+                check_count += 1
+                continue
+ 
             if check[i] == True and resubs[i] < 2:
                 reprocess = hs.missing_scratch(runs_to_run[i], raw_path, output_path, run_type)
                 time.sleep(1)
@@ -369,7 +388,7 @@ if which_mode == '1':      # Event building mode
 
 if which_mode == '2':        # BeamCluster
 
-    BC_job_size = 40         # how many part files per job  (500 is the recommended max)
+    BC_job_size = 50         # how many part files per job  (500 is the recommended max)
 
     print(usage_verbose_BC, '\n')
 
@@ -386,6 +405,13 @@ if which_mode == '2':        # BeamCluster
         exit()
     print('\n')
     runs_to_run = hs.get_runs_from_user()
+
+    done = [r for r in runs_to_run if hs.check_root_pro(r, beamcluster_path)]
+    if done:
+        print('\nAlready in ' + beamcluster_path + ', skipping:', done)
+        runs_to_run = [r for r in runs_to_run if r not in done]
+    if not runs_to_run:
+        print('\nAll runs already transferred, nothing to do\n'); exit()
 
 
     # will clear scratch output run directories if specified by the user
@@ -448,7 +474,17 @@ if which_mode == '2':        # BeamCluster
     
         check_count_BC = 0
         for i in range(len(BC_check)):
-    
+   
+            if BC_resubs[i] == -2:      # finished (transferred or given up): skip
+                check_count_BC += 1
+                continue
+
+            if BC_check[i] == True and BC_resubs[i] in (1, 2):      # looks like no jobs: confirm first
+                if not hs.jobs_gone(i, runs_to_run, user, bc=True):
+                    print('\nBC jobs still running for run ' + runs_to_run[i] + ' (queue glitch), not resubmitting\n')
+                    check_count_BC += 1
+                    continue
+ 
             # breaks the part files into N part sections
             parts_i, parts_f = hs.BC_breakup(runs_to_run[i], data_path, BC_job_size, run_type)
             n_jobs = len(parts_i)
@@ -468,7 +504,7 @@ if which_mode == '2':        # BeamCluster
                 # 1. root file is present in processed - if this is the case we are done with this run
                 if present_pro == True:
                     print('\nRun ' + runs_to_run[i] + ' already present in /persistent --> skipping job submission and this run will not be transfered...\n')
-                    BC_resubs[i] = -1
+                    BC_resubs[i] = -2
                     complete_BC += 1
     
                 # 2. root file is not present in either processed or scratch, indicating it has never been produced.
@@ -545,6 +581,7 @@ if which_mode == '2':        # BeamCluster
                     monitor.save_run(runs_to_run[i])
                 print('\nMax re-submissions reached for run ' + runs_to_run[i] + ' for BC jobs! Will not transfer to /persistent\n')
                 complete_BC += 1
+                BC_resubs[i] = -2
     
             
             # actually complete, transfer
@@ -587,10 +624,13 @@ if which_mode == '2':        # BeamCluster
                         time.sleep(1)
                         os.system('sh BeamCluster/BC_copy.sh ' + runs_to_run[i] + ' ' + beamcluster_path + ' ' + scratch_path + ' ' + 'MRD_filter' + ' ' + lappd_BC_path + ' ' + BC_scratch_output_path + ' ' + lappd_filter_path + ' ' + mrd_filter_path)
                         time.sleep(1)
+
+                    BC_resubs[i] = -2
                     
                 else:
                     print('\nRun ' + runs_to_run[i] + ' already transferred\n')
-                    check_count_BC += 1
+                    complete_BC += 1
+                    BC_resubs[i] = -2
     
     
             else:   # still running

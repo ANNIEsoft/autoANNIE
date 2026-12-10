@@ -368,6 +368,11 @@ def missing_after_transfer(run_number, raw_path, data_path, run_type):
     print("\nPercentage processed: ", round((num_processed_files/num_raw_files)*100,2), '%')
     print('\n')
 
+    # skip if summary already exists (dCache can't overwrite)
+    if os.path.exists(processed_dir + 'R' + run_number + '_summary.txt'):
+        print('Summary already in ' + processed_dir + ', not writing a new one\n')
+        return
+
     # write to run summary file
     with open('R' + run_number + '_summary.txt', 'a') as file:
         file.write('R' + run_number + ' transfer summary\n')
@@ -384,9 +389,7 @@ def missing_after_transfer(run_number, raw_path, data_path, run_type):
     ], check=True)
     
     time.sleep(1)
-
     ifdh_rm("R" + run_number + "_summary.txt")
-
     return
 
 
@@ -407,14 +410,16 @@ def my_jobs(submitted_runs, user):
         if line.startswith("JOBSUBJOBID"):
             lines = lines[i:]
             break
+    if not lines or not lines[0].startswith("JOBSUBJOBID"):
+        raise RuntimeError('jobsub_q returned no job table, not trusting it')
     
     # only consider jobs that are currently running or idle
     filtered_lines = [line.strip().split() for line in lines[1:] if ('I' in line.strip().split()[-5] or 'R' in line.strip().split()[-5])]
     # only consider jobs form the list with the form: <run>_<p1>_<p2>    (isdigit() checks that the string consists of only digits and underscores)
-    jobs = [line for line in filtered_lines if line[9].replace('_', '').isdigit()]
+    jobs = [line for line in filtered_lines if line[-1].replace('_', '').isdigit()]
     active_jobs = len(jobs)
     print('\nThere are', active_jobs, 'jobs currently running\n')
-    job_names = [row[9] for row in jobs]
+    job_names = [row[-1] for row in jobs]
 
     which_runs = list(set([int(job.split('_')[0]) for job in job_names]))
 
@@ -449,12 +454,14 @@ def my_jobs_BC(submitted_runs, user):
         if line.startswith("JOBSUBJOBID"):
             lines = lines[i:]
             break
+    if not lines or not lines[0].startswith("JOBSUBJOBID"):
+        raise RuntimeError('jobsub_q returned no job table, not trusting it')
     
     filtered_lines = [line.strip().split() for line in lines[1:] if ('I' in line.strip().split()[-8] or 'R' in line.strip().split()[-8]) and 'BC_' in line.strip().split()[-4]]
-    jobs = [line for line in filtered_lines if line[9].startswith(f"BC_")]
+    jobs = [line for line in filtered_lines if line[-4].startswith(f"BC_")]
     active_jobs = len(jobs)
     print('\nThere are', active_jobs, 'jobs currently running\n')
-    why_r_u_running = [row[9] for row in jobs]
+    why_r_u_running = [row[-4] for row in jobs]
 
     which_runs = list(set([int(job.split('_')[1]) for job in why_r_u_running]))
 
@@ -610,8 +617,8 @@ def clearScratch(run_list, output_path, BC_scratch_output_path, which_one):
         except Exception as e:
             print(f"Error deleting {path_run}: {e}")
 
-# Wait a few minutes and check the queue again before copying from scratch to persistent
-def jobs_gone(run_index, runs, user, wait_min=3):
+# Wait and check the queue again before acting on "no jobs" (EB or BC)
+def jobs_gone(run_index, runs, user, wait_min=0.2, bc=False):
     print('\nWaiting ' + str(wait_min) + ' min to confirm no jobs are left for run ' + runs[run_index] + '...')
     time.sleep(wait_min * 60)
-    return my_jobs(runs, user)[2][run_index]
+    return (my_jobs_BC(runs, user) if bc else my_jobs(runs, user))[2][run_index]

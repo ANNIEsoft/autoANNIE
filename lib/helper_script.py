@@ -156,7 +156,7 @@ def read_SQL(SQL_file, runs):
     runconfigs = [data['runconfig'] for data in run_data.values() if data['runconfig'] is not None]
     unique_runconfigs = set(runconfigs)
 
-    beam_run_types = {39, 34, 3, 45}
+    beam_run_types = {39, 34, 3, 45, 47}
     
     # Check for consistent run configurations: we dont want to process beam runs with the same grid resources
     if len(unique_runconfigs) > 1:

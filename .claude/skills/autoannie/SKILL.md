@@ -1,106 +1,152 @@
+---
+name: autoannie
+description: Run, monitor and debug ANNIE EventBuilding (EB) and BeamCluster (BC) grid production with autoANNIE (master_script.py, jobsub_lite, dCache). Use for submitting runs, held/idle jobs, transfers, summaries, corrupt part files and resource tuning.
+---
+
 # autoANNIE
 
-autoANNIE runs ANNIE processing on the Fermilab grid (jobsub_lite):
-- EventBuilding (EB, mode 1): RAWData -> ProcessedData
-- BeamCluster (BC, mode 2): ProcessedData -> BeamCluster ROOT trees
-- Repo: github.com/ANNIEsoft/autoANNIE. Run from a clone in /pnfs/annie/scratch/users/<user>/autoANNIE/.
+autoANNIE runs ANNIE data processing on the Fermilab grid (jobsub_lite):
+
+| Mode | Input | Output |
+|---|---|---|
+| 1 - EventBuilding (EB) | RAWData | ProcessedData |
+| 2 - BeamCluster (BC) | ProcessedData | BeamCluster ROOT trees (+ LAPPD / MRD filtered data) |
+
+- Repo: github.com/ANNIEsoft/autoANNIE
+- Run from a clone in `/pnfs/annie/scratch/users/<user>/<clone>/` with `python3 master_script.py`.
+- Always verify numbers (memory, disk, paths) in the code; values below can drift.
+
+---
 
 ## 1. Layout
+
 ```
-master_script.py             user settings at top; EB and BC main loops
-lib/helper_script.py         get_runs_from_user, get_run_type, is_there_raw, read_SQL (DLS), trig_overlap, beamfetcher,
-                             missing_scratch, missing_after_transfer (R<run>_summary.txt), my_jobs, my_jobs_BC, wait,
-                             BC_breakup, check_root_scratch, check_root_pro, which_ones_to_resub_BC, LAPPD_pedestal,
-                             clearScratch, ifdh_rm, jobs_gone, log_error
-lib/automated_submission.py  EB: split a run into jobs, write scripts, submit; branch missing=='n' (initial) / 'y' (resub)
-lib/submit_jobs.py           writes grid scripts: EB submit_grid_job / grid_job / run_container_job;
-                             BC submit_BC / grid_BC / container_BC
-lib/monitor_jobs.py          memory/disk monitor (thread in master_script, or standalone)
-lib/copy_grid_output.sh      EB scratch -> persistent (ProcessedData, LAPPDTree, offsetFitResult); skips existing files
-lib/merge_it.sh              runs lib/mergeBeamTrees.C in singularity, mv result to BeamCluster/
-BeamCluster/BC_copy.sh       merged BC / LAPPDBeamCluster + FilteredAllLAPPDData / FilteredMRDData -> persistent
-lib/run_trig.sh, lib/run_beamfetcher.sh   PreProcessTrigOverlap / BeamFetcherV2, run locally from app_path before EB
-lib/ifdh.sh                  wrapper: setup ifdhc; exec ifdh
-scripts/                     check_run_status.py, copy_runs.py, missing_scratch.py, is_transferred.sh,
-                             manual_merge_and_transfer_BC.sh, tarball_create_script.py
+master_script.py              user settings at the top; EB and BC main loops
+lib/helper_script.py          run list + checks (raw, SQL/DLS), queue (my_jobs, my_jobs_BC, jobs_gone),
+                              missing_scratch, missing_after_transfer (R<run>_summary.txt),
+                              BC helpers (BC_breakup, check_root_*, which_ones_to_resub_BC, LAPPD_pedestal),
+                              clearScratch, ifdh_rm, wait, log_error
+lib/automated_submission.py   EB: split a run into jobs, write scripts, submit (missing='n' initial, 'y' resub)
+lib/submit_jobs.py            writes grid scripts - EB: submit_grid_job / grid_job / run_container_job;
+                              BC: submit_BC / grid_BC / container_BC. EB memory + lifetime set here.
+lib/monitor_jobs.py           memory/disk monitor (thread in master_script, or standalone)
+lib/copy_grid_output.sh       EB scratch -> persistent (ProcessedData, LAPPDTree, offsetFitResult); skips existing
+lib/merge_it.sh               runs lib/mergeBeamTrees.C in singularity; result -> BeamCluster/
+BeamCluster/BC_copy.sh        merged BC / LAPPD trees + FilteredAllLAPPDData / FilteredMRDData -> persistent
+lib/run_trig.sh, run_beamfetcher.sh   PreProcessTrigOverlap / BeamFetcherV2, run locally before EB
+lib/ifdh.sh                   wrapper: setup ifdhc; exec ifdh
+scripts/                      check_run_status.py, copy_runs.py, missing_scratch.py, is_transferred.sh,
+                              manual_merge_and_transfer_BC.sh, tarball_create_script.py
 ```
 
-## 2. Paths
-- Local ToolAnalysis: `/exp/annie/app/users/<user>/<TA_folder>` (runs TrigOverlap/BeamFetcher; same tree is tarred for the grid).
-- Raw: `/pnfs/annie/persistent/raw/raw/<run>/RAWDataR<run>S0p<N>`
-- Scratch output: EB `/pnfs/annie/scratch/users/<user>/output/<run>/`, BC `output/beamcluster/<run>/`
-- Persistent (`/pnfs/annie/persistent/processed/`): `processed_EBV2/R<run>/`, `BeamClusterTrees/`, `BeamClusterTrees/LAPPDBeamClusterTrees/`, `LAPPD_EB_output/{LAPPDTree,offsetFit}/R<run>/`, `processed_EBV2_LAPPDFiltered/`, `processed_EBV2_MRDFiltered/`, `trigoverlap/`, `BeamFetcherV2/`, `LAPPD_Pedestals_corrected/<folder>.tar.gz`
-- Runs must be in `ANNIE_SQL_RUNS.txt` (made from the DAQ run DB, see README).
+## 2. Paths (all set at the top of master_script.py)
+
+| What | Location |
+|---|---|
+| Local ToolAnalysis | `/exp/annie/app/users/<user>/<TA_folder>` (runs TrigOverlap/BeamFetcher; same tree is tarred for the grid) |
+| Raw data | `/pnfs/annie/persistent/raw/raw/<run>/RAWDataR<run>S0p<N>` |
+| Scratch output | EB `/pnfs/annie/scratch/users/<user>/<grid_output>/<run>/`, BC `<grid_output>/beamcluster/<run>/` |
+| Persistent output | `<processed_path>/processed_EBV2/R<run>/`, `BeamClusterTrees/` (+ `LAPPDBeamClusterTrees/`), `LAPPD_EB_output/{LAPPDTree,offsetFit}/R<run>/`, `processed_EBV2_LAPPDFiltered/`, `processed_EBV2_MRDFiltered/` |
+| Shared inputs (read-only) | `/pnfs/annie/persistent/processed/{trigoverlap,BeamFetcherV2,LAPPD_Pedestals_corrected}/` |
+| Run list | runs must be in `ANNIE_SQL_RUNS.txt` (from the DAQ run DB, see README) |
+
+- `data_path` (BC input) can point to a different area than `processed_path` (BC output), e.g. read production data, write test trees to a user area.
+- A wrong path silently changes what is skipped or copied. Check paths before every start:
+  `grep -nE "^(grid_output|processed_path|processed_data_path|data_path) *=" master_script.py`
 
 ## 3. How EventBuilding works
-- Run types: beam, beam_39 (LAPPD PPS 1), cosmic, AmBe, LED, laser. 
-- MRD daylight-saving flag: `read_SQL` takes run start/stop times from `ANNIE_SQL_RUNS.txt` and compares them with DST dates hardcoded in `helper_script.py` (up to 2027).
+
+- Run types: beam, beam_39 (LAPPD PPS 1), cosmic, AmBe, LED, laser.
+- MRD daylight-saving flag: `read_SQL` compares run times in `ANNIE_SQL_RUNS.txt` with DST dates hardcoded in `helper_script.py` (up to 2027).
 - TrigOverlap and BeamFetcher files are made locally first if missing.
-- Each job: 3 part files (beam) or 1 (others), plus 2 overlap files that are dropped after. A job returns outputs only if all its parts were processed; otherwise only logs.
-- `hs.my_jobs()` runs jobsub_q (15 s wait) and a run counts as finished when it has no Idle/Running jobs. HELD jobs are NOT counted, so they don't block the loop; remove them. 
-- Missing parts (`missing_scratch`) are resubmitted with step 1, at most 2 times; then `copy_grid_output.sh` transfers and `missing_after_transfer` writes `R<run>_summary.txt` (missing part list, % processed) into persistent.
+- Each job reads 3 parts (beam) or 1 (others), plus 2 overlap parts. A job returns outputs only if all its parts were processed.
+- `my_jobs()` runs jobsub_q; a run is "finished" when it has no Idle/Running jobs. **Held jobs are not counted** - the loop carries on without them.
+- Missing parts are resubmitted as 1-part jobs, at most **2 rounds per run per master_script session**. Then `copy_grid_output.sh` transfers and `missing_after_transfer` writes `R<run>_summary.txt`.
 
 ## 4. How BeamCluster works
-- Works on persistent `ProcessedData` in chunks of `BC_job_size` (40) files. 
-- Container: BeamClusterAnalysis -> `.ntuple.root`; for beam also LAPPDProcessedFilter -> FilteredAllLAPPDData / FilteredMRDData, then BeamClusterAnalysis on the filtered file -> `.lappd.root`. 
-- Pedestal tarball from `hs.LAPPD_pedestal(run)`; `PedinputfileTXT` set in LAPPDProcessedAna/Configs.
-- Merge: `lib/mergeBeamTrees.C` (run by `merge_it.sh`) joins the chunk files with a fast clone (seconds) and renumbers eventNumber 0..N-1. Same for BeamCluster and LAPPDBeamCluster.
-- The merged file goes to `BeamCluster/`, then `BC_copy.sh` copies it to persistent. Delete an old merged file before re-merging (dCache won't overwrite).
 
-## 5. Memory/disk monitor (lib/monitor_jobs.py)
-- query(user): one jobsub_q call for all your jobs (None if it fails). Per job, in MB:
-  - mem = ResidentSetSize_RAW (fallback MemoryUsage), mem_alloc = RequestMemory
-  - disk = DiskUsage_RAW, disk_alloc = RequestDisk, held = JobStatus 5
-- job_name(): names jobs from their arguments
-  - BC: BC_R<run>_p<a>-<b>, EB: EB_R<run>_p<a>-<b>, run key = plain run number
-  - DQ: DQ_R<run>, run key = DQ_<run>; anything else: unknown
-  - BC/EB must keep the plain run number, or save_run(run) finds nothing.
-- Monitor(user, outdir, interval):
-  - check(): every interval, prints jobs that are HELD or >= 90%, and keeps each job's peak.
-  - save_run(run): writes <outdir>/<run>/MemDisk_R<run>.summary once (time range, one line per job peak/allocated, MAX line). Earlier sessions are kept.
-  - stop(): runs at the end or on Ctrl-C; writes any runs not yet saved (skips unknown and DQ_*), prints the max table and memory/disk histograms.
-- master_script: starts the monitor (EB after the first submission, BC before its loop), calls save_run before each transfer/merge, and stop() at the end.
-- Standalone: python3 lib/monitor_jobs.py [user] -> RUNNING and HELD tables.
-- Notes: values in MB (1 GB = 1024 MB); disk is current usage, the monitor keeps the max; a run row can pair memory and disk from different jobs; it sees all your jobs, not just this session's.
+- Works on ProcessedData in chunks of `BC_job_size` files.
+- Per chunk: BeamClusterAnalysis -> `.ntuple.root`; for beam also LAPPDProcessedFilter -> FilteredAllLAPPDData / FilteredMRDData, then a second BC pass on the filtered file -> `.lappd.root`.
+- Pedestal tarball from `LAPPD_pedestal(run)`.
+- Merge: `mergeBeamTrees.C` joins chunk files (fast clone) and renumbers eventNumber 0..N-1. The merged file is copied to persistent by `BC_copy.sh`.
+- A run with missing chunks after 2 resubmissions is **not merged or transferred** (a partial merge would look complete).
+- Runs with no LAPPD events: the filtered pass has no input ("No input file names!") and writes a LAPPD tree with **one all-zero entry**. Treat a 1-entry LAPPD tree as "no LAPPD data".
 
-## 6. Resources (target 70-80% peak; verify values in code)
+## 5. Restart safety
+
+master_script can be stopped and restarted:
+- EB start-up skips runs complete in persistent (all raw part numbers + summary). BC start-up skips runs whose merged tree is already in persistent.
+- Runs with jobs already in the queue are not resubmitted (prevents duplicates).
+- Finished runs are skipped in later passes (EB `resubs == -1`, BC `BC_resubs == -2`); each BC run counts once toward completion.
+- If jobsub_q returns no job table (service down, expired login), master_script stops with an error instead of acting on "no jobs". Restart when jobsub_q works.
+- Existing files and summaries in persistent are never overwritten (dCache can't overwrite).
+- Each restart gives incomplete runs 2 new resubmission rounds: keep known-problem runs out of `runs.list` (e.g. `grep -vxFf runs_problem.list runs_all.list > runs.list`).
+- Code changes only take effect after a restart; idle jobs keep the settings they were submitted with.
+
+## 6. Memory/disk monitor (lib/monitor_jobs.py)
+
+- One jobsub_q call per check; per job (MB): memory = ResidentSetSize_RAW (fallback MemoryUsage) vs RequestMemory, disk = DiskUsage_RAW vs RequestDisk, held = JobStatus 5.
+- Job names: `EB_R<run>_p<a>-<b>`, `BC_R<run>_p<a>-<b>` (run key = plain run number), `DQ_R<run>` (key `DQ_<run>`).
+- Every `monitor_interval` minutes: prints jobs that are HELD or >= 90%, keeps each job's peak.
+- `save_run(run)` writes `<outdir>/<run>/MemDisk_R<run>.summary` before transfer/merge; `stop()` writes the rest and prints max tables + histograms.
+- Standalone: `python3 lib/monitor_jobs.py [user]`.
+- The HELD table may include jobs seen earlier in the session; check the current queue with condor_q.
+
+## 7. Resources (target 70-80 % of request at peak; verify in code)
+
 | | EB | BC |
 |---|---|---|
-| Per job | 3+2 part files (resub 1+2) | 40 processed files |
-| Memory | 6000 MB + 2000 grace (submit_jobs.py) | 2000 MB + 2000 grace (submit_BC) |
-| Disk | automated_submission.py, both blocks: 7.5 + 0.5*(step+2) -> 10 GB (3+2), 9 GB (1+2); AmBe 13 + 0.75*(step+2) | master_script: 12 + 0.2*BC_job_size -> 20 GB |
-| Lifetime | 6 h | 12 h |
-| Peak memory | ~3-4.9 GB (50-81%) | ~0.5 GB (25%, 2 GB kept as a safe minimum) |
-| Peak disk | ~7-8 GB (70-80%) | Need to optimize |
-- Grace/auto-release covers memory only, not disk.
-- Allocation = peak / target. EB disk is set in both automated_submission.py blocks; update the master_script usage text and README if they quote numbers.
-- EB memory blow-ups to ~9-10 GB are data problems (unmatched PMT data), not a reason to raise memory.
-- Planned: mv instead of ifdh cp for inputs in grid_job (RAWData) and grid_BC (ProcessedData), then lower disk.
-- OFFSITE is the default; ONSITE for small batches or when OFFSITE is slow or evicting.
+| Per job | 3+2 parts (resub 1+2) | `BC_job_size` processed files |
+| Memory | 6000 MB + 2000 grace (submit_jobs.py) | submit_BC (raise if chunks go over) |
+| Disk | automated_submission.py (both blocks) | master_script `disk_space_factor` |
+| Lifetime | `lifetime` in submit_jobs.py (6 h) | submit_BC |
+| Typical peak | memory ~3-5 GB, disk ~7-8 GB | depends on chunk size |
 
-## 7. Safety changes
-- dCache (/pnfs) can't append or overwrite: remove the file first, then write. Copies to persistent use plain cp (ifdh gave 401 there).
-- Before each transfer, hs.jobs_gone() waits 3 min and checks the queue again; if jobs reappeared, the transfer is postponed (jobsub_q can miss fresh jobs).
-- Summary errors are logged to autoANNIE/logs/errors.log (cleared each session) instead of crashing.
-- The tarball excludes .git (1.7 -> 0.6 GB). Re-tar after any ToolAnalysis change.
+- Memory holds look different onsite (code 34/102, "Docker job has gone over memory limit")
+  and offsite (code 26/1). The onsite limit appears to include the grace memory
+  (BC: 2000 + 2000 grace -> 4000 MB limit); auto-release behaviour onsite is unverified.
+- A BC chunk using far more disk/memory than its neighbours usually contains a corrupt input part (section 9), not a resource problem.
 
-## 8. Diagnosing
-- Hold reason: jobsub_q -G annie --jobid <id> -af HoldReason
-- Exact usage: -af DiskUsage_RAW RequestDisk MemoryUsage (KB, KB, MB). Don't use plain DiskUsage (rounded up).
-- Finished job: condor_history -name <jobsubNN.fnal.gov> <id> -af DiskUsage_RAW RequestDisk MemoryUsage
-- Restarted job: -af NumJobStarts
-- Remove all held: jobsub_rm -G annie --constraint 'JobStatus==5 && Owner=="<user>"'
-- Before transfer, check part sizes: ls -l output/<run>/ | sort -k9 -V (beam parts ~130-230 MB; a few MB = bad part).
+## 8. Held / idle jobs
 
-## 9. Known issues
-- EB sometimes crashes at the end of a job; resubmission usually fixes it.
-- BC: a run that reaches max resubmissions is counted again on every loop pass, so with 2+ runs the script can end early (other runs not merged/transferred) or never end.
-  After a BC session, check every run has BeamCluster_<run>.root in persistent; merge by hand if not.
-- dCache maintenance (often Wednesdays) breaks transfers: wait and retry.
-- Don't run two master scripts on the same runs.
+Check reasons:
+```
+condor_q -G annie -constraint 'Owner=="<user>" && JobStatus==5' -af Args HoldReasonCode HoldReasonSubCode MATCH_EXP_JOB_GLIDEIN_Site
+```
 
-## 10. Before a big submission
-1. One master script, in tmux, with output logged to a file outside /pnfs.
-2. Re-tar ToolAnalysis if anything changed; check the runs are in ANNIE_SQL_RUNS.txt.
-3. Remove old held jobs and old merged files in BeamCluster/.
-4. Test one run after any change.
+| Code / subcode | Meaning | Action |
+|---|---|---|
+| 26 / 8 | run time > lifetime | slow site or slow run: 1-part resubmission, longer lifetime, or exclude the site |
+| 26 / 1 | memory (offsite) | start-of-run spike or corrupt input |
+| 34 / 102 | memory (onsite Docker limit) | raise request for those parts |
+| 26 / 2 | disk | larger disk, or corrupt input (BC) |
+| 12 / 2 | output transfer failed | if many at one site, add it to `--blacklist` |
+
+- Many holds at one site -> blacklist it in `lib/submit_jobs.py` (EB and BC). Past problem sites: UChicago (output transfer), Colorado (time-outs).
+- Jobs idle with nothing running: check `condor_q -better-analyze <id>`; try onsite (`usage_model=DEDICATED,OPPORTUNISTIC`) or both; open a Service Desk ticket if offsite gives no slots.
+
+## 9. Corrupt ProcessedData parts
+
+- Symptom: `LoadANNIEEvent` prints `gzip error: iostream error` or `std::bad_alloc`, then retries the same entry forever; later tools run on empty events and the tree maker keeps writing empty entries. BC jobs hang or are held for disk.
+- Cause: a broken compressed block written by EB (raw parts pass `gzip -t`). Root cause unknown; seen offsite and onsite. Rate roughly 0.3-1 % of parts.
+- Detect without ToolAnalysis: `gzip -t <file>` (read-only; fails with `crc error` / `length error` on corrupt files). Always keep the `-t`.
+- Find which part a BC chunk choked on: the last `Loading new file` line before the first error in its `logfile_BC_*.txt`.
+- Handle:
+  1. Move the file to `processed_EBV2/bad_parts/R<run>/`.
+  2. Move its scratch copy aside (`<run>/bad/`), otherwise the next transfer copies it back.
+  3. Delete affected BC chunk files and the run's merged files, then rerun BC for that run.
+- Recovery later: with the scratch copy moved aside, a normal master_script EB run resubmits that part as a 1-part job. Check the new file with `gzip -t`.
+
+## 10. dCache and storage gotchas
+
+- dCache can't overwrite or append: never `cp` over an existing persistent file; summaries are written once.
+- A command on `/pnfs` stuck in state `D` (`ps -o stat`) is waiting on dCache; `kill -9` can't end it. Wait, or open a dCache ticket with the path.
+- Writing to `/pnfs` from scripts can fail briefly ("Permission denied" on a just-written submit script); the job is then not submitted even if the log says "sent" - resubmission covers it.
+- Scratch is purged (LRU): transfer finished runs to persistent promptly.
+- Avoid deleting in persistent. Use full paths, run risky commands with `timeout`, and test files with `cat "<dir>/.(get)(<file>)(locality)"` before acting.
+
+## 11. Credentials and housekeeping
+
+- Before long runs: `kinit` (renew daily with `kinit -R`), then `htgettoken`. An expired ticket causes a 401 / OIDC prompt and a crash.
+- Run master_script inside tmux; gpvm reboots end tmux sessions (grid jobs continue).
+- Only one master_script per run list; never two instances on the same runs.

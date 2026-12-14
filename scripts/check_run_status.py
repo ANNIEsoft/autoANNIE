@@ -53,7 +53,7 @@ DARK_GRAY = "\033[90m"                 # BC: Processed Data not in persistent
 # from run type name, get number
 def get_run_type(run_type):
     if run_type == 'beam':
-        return ['3', '34', '39', '45']
+        return ['3', '34', '39', '45', '47']
     elif run_type == 'cosmic':
         return ['7', '37']
     elif run_type == 'LED':

@@ -66,6 +66,8 @@ autoANNIE/
 
 - If jobs fail due to file-access or transfer errors, check for possible dCache issues. If jobs are submitted on or around Wednesday, dCache maintenance may be the cause. Waiting a few hours and retrying is recommended.
 
+- Corrupt ProcessedData parts (rare, < 1%): `LoadANNIEEvent` shows `gzip error: iostream error` and loops on the same entry; BC jobs hang or are held for disk. Find them with `gzip -t <file>` (fails on corrupt files; read-only). Move them to `processed_EBV2/bad_parts/R<run>/`
+
 ### scripts/ usage
 
 * `python3 scripts/check_run_status.py`
@@ -91,9 +93,9 @@ autoANNIE/
 
 - Given that the `MRDDataDecoder` tool is DLS-dependent, in `lib/helper_script.py` there are [DLS timestamps](https://github.com/S81D/autoANNIE/blob/8472dfb76716f23dbe6f929e2b8119fc0e6667bc/lib/helper_script.py#L95C5-L103C6) that are hardcoded. Steven has included the dates through 2026, and Anuj has added 2027 dates. If event building is used via these scripts beyond 2027, the corresponding 2028 DLS dates should be added.
 
-- There are two options to submit runs: manaully (enter run by run) or through a list. For mass re-production of data, it is more convenient to populate a list named ```runs.list``` with the required run numbers. If using the list, make sure there is a ```runs.list``` present in the working clone in the ```scratch``` directory.
+- There are two options to submit runs: manually (enter run by run) or through a list. For mass re-production of data, it is more convenient to populate a list named ```runs.list``` with the required run numbers. If using the list, make sure there is a ```runs.list``` present in the working clone in the ```scratch``` directory.
 
-- Similarily, for `scripts/copy_runs.py` you must populate a `runs.list` file containing all runs you wish to transfer from ``` scratch``` to ```persistent```.
+- Similarly, for `scripts/copy_runs.py` you must populate a `runs.list` file containing all runs you wish to transfer from ``` scratch``` to ```persistent```.
 
 - There is a configuration variable in `master_script.py` (`initial_submission_only`) that when set to `True`, will only submit the initial jobs (no further checking, transferring, or re-submissions are performed). The script will exit after the initial submissions.
 
@@ -113,7 +115,7 @@ autoANNIE/
 
 - A guide for grid submissions can be found here: https://cdcvs.fnal.gov/redmine/projects/annie_experiment/wiki/General_guideline_for_running_ANNIE_Singularity_Containers_on_Grid
 
-- Running event building jobs now works on the FNAL-only nodes. More testing is needed to work out additional bugs. For now (October 2024), it is recommended to continue to run the jobs OFFSITE.
+- EventBuilding runs both OFFSITE and ONSITE (FermiGrid). Corrupt output files ("gzip error", see Troubleshooting) occur occasionally at both, possibly more often onsite. Check outputs with `gzip -t` when facing an issue.
 
 - The default LAPPD PPS for beam runs (34, 45) was 10, before run 5140. After this run, this was changed to PPS 5. 
    - Run 6139 is a testing run for which the PPS is 10.

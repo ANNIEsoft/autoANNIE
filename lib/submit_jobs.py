@@ -26,11 +26,12 @@ def submit_grid_job(run, p_start, p_end, input_path, output_path, TA_tar_name, d
     mem = 10000 if run_type in ('laser', 'LED') else 6000     # MB
 
     # offsite resources
+    lifetime = 6
     if node_loc == "OFFSITE":
-        file.write('jobsub_submit --memory=' + str(mem) + 'MB --lines=+FERMIHTC_AutoRelease=True --lines=+FERMIHTC_GraceMemory=2000 --expected-lifetime=6h -G annie --disk=' + disk_space + 'GB --resource-provides=usage_model=OFFSITE --blacklist=Omaha,Swan,Wisconsin,RAL ')
+        file.write('jobsub_submit --memory=' + str(mem) + 'MB --lines=+FERMIHTC_AutoRelease=True --lines=+FERMIHTC_GraceMemory=2000 --expected-lifetime=' + str(lifetime) + 'h -G annie --disk=' + disk_space + 'GB --resource-provides=usage_model=OFFSITE --blacklist=Omaha,Swan,Wisconsin,RAL ')
     # FermiGrid
     elif node_loc == "ONSITE":
-        file.write('jobsub_submit --memory=' + str(mem) + 'MB --lines=+FERMIHTC_AutoRelease=True --lines=+FERMIHTC_GraceMemory=2000 --expected-lifetime=6h -G annie --disk=' + disk_space + 'GB --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC ')
+        file.write('jobsub_submit --memory=' + str(mem) + 'MB --lines=+FERMIHTC_AutoRelease=True --lines=+FERMIHTC_GraceMemory=2000 --expected-lifetime=' + str(lifetime) + 'h -G annie --disk=' + disk_space + 'GB --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC ')
 
     for i in range(int(p_start), int(p_end)+1):
         file.write('-f ${RAWDATA_PATH}/RAWDataR' + run + 'S0p' + str(i) + ' ')
